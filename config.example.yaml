@@ -1,0 +1,75 @@
+# Example openmodelprovider configuration.
+# Each app maps a URL-friendly name to a provider + model.
+# Use via: POST /v1/apps/{app}/complete or /v1/apps/{app}/stream
+
+# Default timeout and retry settings (applied to all routes).
+# Per-app settings override these.
+# defaults:
+#   timeout: 30s
+#   max_retries: 2
+
+apps:
+  # fast:
+  #   provider: openai
+  #   model: gpt-4o-mini
+
+  smart:
+    provider: anthropic
+    model: claude-sonnet-4-20250514
+    # timeout: 60s           # Override default timeout for this app.
+    # max_retries: 3         # Override default retries for this app.
+    # allowed_roles:         # Only these roles can access this app.
+    #   - admin
+    #   - power-user
+    # fallbacks:             # Try these providers in order if the primary fails.
+    #   - provider: openai
+    #     model: gpt-4o
+    #   - provider: vertex
+    #     model: gemini-2.0-flash
+
+  # vision:
+  #   provider: vertex
+  #   model: gemini-2.0-flash
+
+# Optional TLS configuration (required for mTLS).
+# tls:
+#   cert_file: /etc/omp/server.crt
+#   key_file: /etc/omp/server.key
+
+# Optional authentication configuration.
+# Supports bearer tokens, mTLS, and OAuth2/JWT.
+auth:
+  required: true
+  # admin_role: admin        # This role bypasses all per-app allowed_roles checks.
+  # allowed_roles:           # Global role restriction for header-based routes (/v1/complete, /v1/stream).
+  #   - admin
+
+  bearer:
+    tokens:
+      - token: "sk-omp-abc123"
+        subject: "frontend-app"
+        roles: ["reader"]
+        limits:
+          requests_per_minute: 60
+          requests_per_day: 10000
+      - token: "sk-omp-admin456"
+        subject: "admin-service"
+        roles: ["admin"]
+#
+#   mtls:
+#     ca_file: /etc/omp/client-ca.pem
+#     clients:
+#       - fingerprint: "sha256:a1b2c3d4..."
+#         subject: "backend-service"
+#         roles: ["admin"]
+#         limits:
+#           requests_per_minute: 120
+#
+#   oauth2:
+#     issuer: "https://auth.example.com"
+#     jwks_url: "https://auth.example.com/.well-known/jwks.json"
+#     audience: "openmodelprovider"
+#     role_claim: "roles"
+#     default_limits:
+#       requests_per_minute: 30
+#       requests_per_day: 5000

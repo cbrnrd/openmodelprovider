@@ -13,6 +13,7 @@ import (
 	"github.com/cbrnrd/openmodelprovider/pkg/omp"
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/option"
+	"github.com/openai/openai-go/v3/shared"
 )
 
 func init() {
@@ -96,7 +97,31 @@ func buildMessages(msgs []omp.Message) []openai.ChatCompletionMessageParamUnion 
 				out = append(out, openai.UserMessage(m.Content))
 			}
 		case omp.RoleAssistant:
-			out = append(out, openai.AssistantMessage(m.Content))
+			if len(m.ToolCalls) > 0 {
+				var toolCalls []openai.ChatCompletionMessageToolCallUnionParam
+				for _, tc := range m.ToolCalls {
+					toolCalls = append(toolCalls, openai.ChatCompletionMessageToolCallUnionParam{
+						OfFunction: &openai.ChatCompletionMessageFunctionToolCallParam{
+							ID: tc.ID,
+							Function: openai.ChatCompletionMessageFunctionToolCallFunctionParam{
+								Name:      tc.Name,
+								Arguments: tc.Arguments,
+							},
+						},
+					})
+				}
+				msg := openai.ChatCompletionAssistantMessageParam{
+					Content: openai.ChatCompletionAssistantMessageParamContentUnion{
+						OfString: openai.String(m.Content),
+					},
+					ToolCalls: toolCalls,
+				}
+				out = append(out, openai.ChatCompletionMessageParamUnion{OfAssistant: &msg})
+			} else {
+				out = append(out, openai.AssistantMessage(m.Content))
+			}
+		case omp.RoleTool:
+			out = append(out, openai.ToolMessage(m.Content, m.ToolCallID))
 		}
 	}
 	return out
@@ -122,6 +147,45 @@ func buildContentParts(parts []omp.ContentPart) []openai.ChatCompletionContentPa
 	return out
 }
 
+// buildTools converts omp.Tool values to OpenAI tool params.
+func buildTools(tools []omp.Tool) []openai.ChatCompletionToolUnionParam {
+	out := make([]openai.ChatCompletionToolUnionParam, 0, len(tools))
+	for _, t := range tools {
+		fn := shared.FunctionDefinitionParam{
+			Name:        t.Name,
+			Description: openai.String(t.Description),
+			Parameters:  shared.FunctionParameters(t.Parameters),
+		}
+		if t.Strict {
+			fn.Strict = openai.Bool(true)
+		}
+		out = append(out, openai.ChatCompletionFunctionTool(fn))
+	}
+	return out
+}
+
+// buildToolChoice maps an omp.ToolChoice to the OpenAI tool_choice param.
+func buildToolChoice(tc *omp.ToolChoice) openai.ChatCompletionToolChoiceOptionUnionParam {
+	if tc == nil {
+		return openai.ChatCompletionToolChoiceOptionUnionParam{}
+	}
+	switch tc.Mode {
+	case omp.ToolChoiceAuto:
+		return openai.ChatCompletionToolChoiceOptionUnionParam{OfAuto: openai.String("auto")}
+	case omp.ToolChoiceNone:
+		return openai.ChatCompletionToolChoiceOptionUnionParam{OfAuto: openai.String("none")}
+	case omp.ToolChoiceRequired:
+		return openai.ChatCompletionToolChoiceOptionUnionParam{OfAuto: openai.String("required")}
+	default:
+		if tc.Function != "" {
+			return openai.ToolChoiceOptionFunctionToolChoice(
+				openai.ChatCompletionNamedToolChoiceFunctionParam{Name: tc.Function},
+			)
+		}
+		return openai.ChatCompletionToolChoiceOptionUnionParam{}
+	}
+}
+
 // buildParams constructs the ChatCompletionNewParams from an omp.Request.
 func buildParams(req omp.Request) openai.ChatCompletionNewParams {
 	params := openai.ChatCompletionNewParams{
@@ -139,6 +203,10 @@ func buildParams(req omp.Request) openai.ChatCompletionNewParams {
 	}
 	if len(req.Stop) > 0 {
 		params.Stop = openai.ChatCompletionNewParamsStopUnion{OfStringArray: req.Stop}
+	}
+	if len(req.Tools) > 0 {
+		params.Tools = buildTools(req.Tools)
+		params.ToolChoice = buildToolChoice(req.ToolChoice)
 	}
 	return params
 }
@@ -160,10 +228,21 @@ func (p *Provider) Complete(ctx context.Context, req omp.Request) (*omp.Response
 		},
 	}
 	for _, c := range completion.Choices {
-		resp.Choices = append(resp.Choices, omp.Choice{
+		choice := omp.Choice{
 			Message:      omp.Message{Role: omp.RoleAssistant, Content: c.Message.Content},
 			FinishReason: string(c.FinishReason),
-		})
+		}
+		for _, tc := range c.Message.ToolCalls {
+			if tc.Type == "function" {
+				fn := tc.AsFunction()
+				choice.ToolCalls = append(choice.ToolCalls, omp.ToolCall{
+					ID:        fn.ID,
+					Name:      fn.Function.Name,
+					Arguments: fn.Function.Arguments,
+				})
+			}
+		}
+		resp.Choices = append(resp.Choices, choice)
 	}
 	return resp, nil
 }
@@ -187,6 +266,8 @@ func (p *Provider) CompleteStream(ctx context.Context, req omp.Request) (<-chan 
 		var lastID, lastModel string
 		var finishReason string
 		var usage omp.Usage
+		// Accumulate tool calls by index.
+		toolCallMap := make(map[int64]*omp.ToolCall)
 
 		for stream.Next() {
 			chunk := stream.Current()
@@ -216,6 +297,20 @@ func (p *Provider) CompleteStream(ctx context.Context, req omp.Request) (<-chan 
 						return
 					}
 				}
+				for _, tc := range c.Delta.ToolCalls {
+					existing, ok := toolCallMap[tc.Index]
+					if !ok {
+						existing = &omp.ToolCall{}
+						toolCallMap[tc.Index] = existing
+					}
+					if tc.ID != "" {
+						existing.ID = tc.ID
+					}
+					if tc.Function.Name != "" {
+						existing.Name = tc.Function.Name
+					}
+					existing.Arguments += tc.Function.Arguments
+				}
 			}
 		}
 
@@ -227,6 +322,14 @@ func (p *Provider) CompleteStream(ctx context.Context, req omp.Request) (<-chan 
 			return
 		}
 
+		// Collect accumulated tool calls in order.
+		var toolCalls []omp.ToolCall
+		for i := int64(0); i < int64(len(toolCallMap)); i++ {
+			if tc, ok := toolCallMap[i]; ok {
+				toolCalls = append(toolCalls, *tc)
+			}
+		}
+
 		ch <- omp.StreamEvent{
 			Type: omp.EventCompleted,
 			Response: &omp.Response{
@@ -236,6 +339,7 @@ func (p *Provider) CompleteStream(ctx context.Context, req omp.Request) (<-chan 
 					{
 						Message:      omp.Message{Role: omp.RoleAssistant, Content: fullContent.String()},
 						FinishReason: finishReason,
+						ToolCalls:    toolCalls,
 					},
 				},
 				Usage: usage,

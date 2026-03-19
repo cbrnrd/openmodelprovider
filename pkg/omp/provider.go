@@ -15,6 +15,7 @@ const (
 	RoleSystem    Role = "system"
 	RoleUser      Role = "user"
 	RoleAssistant Role = "assistant"
+	RoleTool      Role = "tool"
 )
 
 // ContentPartType identifies the kind of content part.
@@ -42,12 +43,19 @@ type ContentPart struct {
 // a plain string or an array of ContentPart values for multimodal messages.
 // When marshaled to JSON, a text-only message produces {"content": "..."} and
 // a multimodal message produces {"content": [...]}.
+//
+// For tool-role messages, ToolCallID identifies which tool call this result
+// corresponds to.
 type Message struct {
 	Role    Role   `json:"role"`
 	Content string `json:"-"`
 	// ContentParts holds multimodal content parts. When non-nil, Content is
 	// ignored during marshaling, and the message is serialized as an array.
 	ContentParts []ContentPart `json:"-"`
+	// ToolCallID is set on tool-role messages to link a result to a tool call.
+	ToolCallID string `json:"tool_call_id,omitempty"`
+	// ToolCalls is populated on assistant messages when the model invokes tools.
+	ToolCalls []ToolCall `json:"tool_calls,omitempty"`
 }
 
 // IsMultimodal reports whether the message contains multimodal content parts.
@@ -73,60 +81,108 @@ func (m Message) TextContent() string {
 // MarshalJSON implements json.Marshaler. A message with ContentParts
 // serializes content as an array; otherwise it serializes as a string.
 func (m Message) MarshalJSON() ([]byte, error) {
+	type msgAlias struct {
+		Role       Role       `json:"role"`
+		ToolCallID string     `json:"tool_call_id,omitempty"`
+		ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
+	}
 	if m.IsMultimodal() {
 		return json.Marshal(struct {
-			Role    Role          `json:"role"`
+			msgAlias
 			Content []ContentPart `json:"content"`
-		}{Role: m.Role, Content: m.ContentParts})
+		}{
+			msgAlias: msgAlias{Role: m.Role, ToolCallID: m.ToolCallID, ToolCalls: m.ToolCalls},
+			Content:  m.ContentParts,
+		})
 	}
 	return json.Marshal(struct {
-		Role    Role   `json:"role"`
+		msgAlias
 		Content string `json:"content"`
-	}{Role: m.Role, Content: m.Content})
+	}{
+		msgAlias: msgAlias{Role: m.Role, ToolCallID: m.ToolCallID, ToolCalls: m.ToolCalls},
+		Content:  m.Content,
+	})
 }
 
 // UnmarshalJSON implements json.Unmarshaler. It accepts content as either
 // a string or an array of content part objects.
 func (m *Message) UnmarshalJSON(data []byte) error {
-	// First try the string content form.
-	var str struct {
-		Role    Role            `json:"role"`
-		Content json.RawMessage `json:"content"`
+	var raw struct {
+		Role       Role            `json:"role"`
+		Content    json.RawMessage `json:"content"`
+		ToolCallID string          `json:"tool_call_id,omitempty"`
+		ToolCalls  []ToolCall      `json:"tool_calls,omitempty"`
 	}
-	if err := json.Unmarshal(data, &str); err != nil {
+	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
 	}
-	m.Role = str.Role
+	m.Role = raw.Role
+	m.ToolCallID = raw.ToolCallID
+	m.ToolCalls = raw.ToolCalls
 
-	if len(str.Content) == 0 {
+	if len(raw.Content) == 0 {
 		return nil
 	}
 
 	// Determine if content is a string or array.
-	switch str.Content[0] {
+	switch raw.Content[0] {
 	case '"':
-		return json.Unmarshal(str.Content, &m.Content)
+		return json.Unmarshal(raw.Content, &m.Content)
 	case '[':
-		return json.Unmarshal(str.Content, &m.ContentParts)
+		return json.Unmarshal(raw.Content, &m.ContentParts)
 	default:
 		return fmt.Errorf("omp: unexpected content type in message")
 	}
 }
 
+// Tool defines a function tool that the model can call.
+type Tool struct {
+	Name        string         `json:"name"`
+	Description string         `json:"description,omitempty"`
+	Parameters  map[string]any `json:"parameters,omitempty"`
+	Strict      bool           `json:"strict,omitempty"`
+}
+
+// ToolCall represents a tool invocation requested by the model.
+type ToolCall struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Arguments string `json:"arguments"`
+}
+
+// ToolChoiceMode controls how the model selects tools.
+type ToolChoiceMode string
+
+const (
+	ToolChoiceAuto     ToolChoiceMode = "auto"
+	ToolChoiceNone     ToolChoiceMode = "none"
+	ToolChoiceRequired ToolChoiceMode = "required"
+)
+
+// ToolChoice specifies how the model should use tools. When Mode is set to
+// a specific function name (not auto/none/required), that function is forced.
+type ToolChoice struct {
+	Mode     ToolChoiceMode `json:"mode"`
+	Function string         `json:"function,omitempty"`
+}
+
 // Request represents a completion request to a provider.
 type Request struct {
-	Model       string    `json:"model"`
-	Messages    []Message `json:"messages"`
-	MaxTokens   int       `json:"max_tokens,omitempty"`
-	Temperature *float64  `json:"temperature,omitempty"`
-	TopP        *float64  `json:"top_p,omitempty"`
-	Stop        []string  `json:"stop,omitempty"`
+	Model       string      `json:"model"`
+	Messages    []Message   `json:"messages"`
+	MaxTokens   int         `json:"max_tokens,omitempty"`
+	Temperature *float64    `json:"temperature,omitempty"`
+	TopP        *float64    `json:"top_p,omitempty"`
+	Stop        []string    `json:"stop,omitempty"`
+	Tools       []Tool      `json:"tools,omitempty"`
+	ToolChoice  *ToolChoice `json:"tool_choice,omitempty"`
 }
 
 // Choice represents a single completion choice returned by a provider.
 type Choice struct {
-	Message      Message `json:"message"`
-	FinishReason string  `json:"finish_reason"`
+	Message      Message    `json:"message"`
+	FinishReason string     `json:"finish_reason"`
+	ToolCalls    []ToolCall `json:"tool_calls,omitempty"`
 }
 
 // Usage reports token consumption for a request.

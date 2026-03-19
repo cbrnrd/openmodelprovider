@@ -4,6 +4,7 @@ package vertex
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
@@ -119,6 +120,26 @@ func buildContents(req omp.Request) ([]*genai.Content, *genai.Content) {
 			}
 			continue
 		}
+
+		if m.Role == omp.RoleTool {
+			var respData map[string]any
+			_ = json.Unmarshal([]byte(m.Content), &respData)
+			if respData == nil {
+				respData = map[string]any{"result": m.Content}
+			}
+			contents = append(contents, &genai.Content{
+				Role: "user",
+				Parts: []*genai.Part{{
+					FunctionResponse: &genai.FunctionResponse{
+						ID:       m.ToolCallID,
+						Name:     m.ToolCallID, // Will be overridden if we can find the name
+						Response: respData,
+					},
+				}},
+			})
+			continue
+		}
+
 		role := string(m.Role)
 		if role == "assistant" {
 			role = "model"
@@ -127,13 +148,29 @@ func buildContents(req omp.Request) ([]*genai.Content, *genai.Content) {
 		var parts []*genai.Part
 		if m.IsMultimodal() {
 			parts = buildParts(m.ContentParts)
-		} else {
+		} else if m.Content != "" {
 			parts = []*genai.Part{{Text: m.Content}}
 		}
-		contents = append(contents, &genai.Content{
-			Role:  role,
-			Parts: parts,
-		})
+
+		// Append tool calls as FunctionCall parts.
+		for _, tc := range m.ToolCalls {
+			var args map[string]any
+			_ = json.Unmarshal([]byte(tc.Arguments), &args)
+			parts = append(parts, &genai.Part{
+				FunctionCall: &genai.FunctionCall{
+					ID:   tc.ID,
+					Name: tc.Name,
+					Args: args,
+				},
+			})
+		}
+
+		if len(parts) > 0 {
+			contents = append(contents, &genai.Content{
+				Role:  role,
+				Parts: parts,
+			})
+		}
 	}
 
 	return contents, systemInstruction
@@ -156,6 +193,18 @@ func buildConfig(req omp.Request, systemInstruction *genai.Content) *genai.Gener
 	}
 	if len(req.Stop) > 0 {
 		config.StopSequences = req.Stop
+	}
+
+	if len(req.Tools) > 0 {
+		var decls []*genai.FunctionDeclaration
+		for _, t := range req.Tools {
+			decls = append(decls, &genai.FunctionDeclaration{
+				Name:                 t.Name,
+				Description:          t.Description,
+				ParametersJsonSchema: t.Parameters,
+			})
+		}
+		config.Tools = []*genai.Tool{{FunctionDeclarations: decls}}
 	}
 
 	return config
@@ -203,10 +252,26 @@ func (p *Provider) Complete(ctx context.Context, req omp.Request) (*omp.Response
 	if len(resp.Candidates) > 0 {
 		c := resp.Candidates[0]
 		text := resp.Text()
-		result.Choices = append(result.Choices, omp.Choice{
+		choice := omp.Choice{
 			Message:      omp.Message{Role: omp.RoleAssistant, Content: text},
 			FinishReason: mapFinishReason(c.FinishReason),
-		})
+		}
+		if c.Content != nil {
+			for _, part := range c.Content.Parts {
+				if part.FunctionCall != nil {
+					args, _ := json.Marshal(part.FunctionCall.Args)
+					choice.ToolCalls = append(choice.ToolCalls, omp.ToolCall{
+						ID:        part.FunctionCall.ID,
+						Name:      part.FunctionCall.Name,
+						Arguments: string(args),
+					})
+				}
+			}
+		}
+		if len(choice.ToolCalls) > 0 && choice.FinishReason == "stop" {
+			choice.FinishReason = "tool_calls"
+		}
+		result.Choices = append(result.Choices, choice)
 	}
 
 	if resp.UsageMetadata != nil {
@@ -229,6 +294,7 @@ func (p *Provider) CompleteStream(ctx context.Context, req omp.Request) (<-chan 
 		var fullContent strings.Builder
 		var usage omp.Usage
 		var finishReason string
+		var toolCalls []omp.ToolCall
 
 		for resp, err := range p.client.Models.GenerateContentStream(ctx, req.Model, contents, config) {
 			if err != nil {
@@ -247,6 +313,9 @@ func (p *Provider) CompleteStream(ctx context.Context, req omp.Request) (<-chan 
 				if c.FinishReason != "" {
 					finishReason = mapFinishReason(c.FinishReason)
 				}
+				if c.Content == nil {
+					continue
+				}
 				for _, part := range c.Content.Parts {
 					if part.Text != "" {
 						fullContent.WriteString(part.Text)
@@ -256,8 +325,20 @@ func (p *Provider) CompleteStream(ctx context.Context, req omp.Request) (<-chan 
 							return
 						}
 					}
+					if part.FunctionCall != nil {
+						args, _ := json.Marshal(part.FunctionCall.Args)
+						toolCalls = append(toolCalls, omp.ToolCall{
+							ID:        part.FunctionCall.ID,
+							Name:      part.FunctionCall.Name,
+							Arguments: string(args),
+						})
+					}
 				}
 			}
+		}
+
+		if len(toolCalls) > 0 && finishReason == "stop" {
+			finishReason = "tool_calls"
 		}
 
 		ch <- omp.StreamEvent{
@@ -268,6 +349,7 @@ func (p *Provider) CompleteStream(ctx context.Context, req omp.Request) (<-chan 
 					{
 						Message:      omp.Message{Role: omp.RoleAssistant, Content: fullContent.String()},
 						FinishReason: finishReason,
+						ToolCalls:    toolCalls,
 					},
 				},
 				Usage: usage,

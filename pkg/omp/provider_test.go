@@ -180,6 +180,137 @@ func TestMessageRoundTrip(t *testing.T) {
 	}
 }
 
+func TestMessageUnmarshalToolRole(t *testing.T) {
+	data := `{"role":"tool","content":"result data","tool_call_id":"call_123"}`
+	var m omp.Message
+	if err := json.Unmarshal([]byte(data), &m); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if m.Role != omp.RoleTool {
+		t.Errorf("role = %q, want %q", m.Role, omp.RoleTool)
+	}
+	if m.Content != "result data" {
+		t.Errorf("content = %q, want %q", m.Content, "result data")
+	}
+	if m.ToolCallID != "call_123" {
+		t.Errorf("tool_call_id = %q, want %q", m.ToolCallID, "call_123")
+	}
+}
+
+func TestMessageUnmarshalAssistantWithToolCalls(t *testing.T) {
+	data := `{
+		"role": "assistant",
+		"content": "",
+		"tool_calls": [
+			{"id": "call_1", "name": "get_weather", "arguments": "{\"city\":\"NYC\"}"},
+			{"id": "call_2", "name": "get_time", "arguments": "{}"}
+		]
+	}`
+	var m omp.Message
+	if err := json.Unmarshal([]byte(data), &m); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if m.Role != omp.RoleAssistant {
+		t.Errorf("role = %q, want %q", m.Role, omp.RoleAssistant)
+	}
+	if len(m.ToolCalls) != 2 {
+		t.Fatalf("expected 2 tool calls, got %d", len(m.ToolCalls))
+	}
+	if m.ToolCalls[0].Name != "get_weather" {
+		t.Errorf("tool_calls[0].name = %q, want %q", m.ToolCalls[0].Name, "get_weather")
+	}
+	if m.ToolCalls[0].ID != "call_1" {
+		t.Errorf("tool_calls[0].id = %q, want %q", m.ToolCalls[0].ID, "call_1")
+	}
+	if m.ToolCalls[1].Arguments != "{}" {
+		t.Errorf("tool_calls[1].arguments = %q, want %q", m.ToolCalls[1].Arguments, "{}")
+	}
+}
+
+func TestMessageMarshalToolRole(t *testing.T) {
+	m := omp.Message{Role: omp.RoleTool, Content: "42", ToolCallID: "call_abc"}
+	data, err := json.Marshal(m)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatalf("unmarshal check: %v", err)
+	}
+	if got["role"] != "tool" {
+		t.Errorf("role = %v, want %q", got["role"], "tool")
+	}
+	if got["tool_call_id"] != "call_abc" {
+		t.Errorf("tool_call_id = %v, want %q", got["tool_call_id"], "call_abc")
+	}
+	if got["content"] != "42" {
+		t.Errorf("content = %v, want %q", got["content"], "42")
+	}
+}
+
+func TestMessageRoundTripWithToolCalls(t *testing.T) {
+	original := omp.Message{
+		Role: omp.RoleAssistant,
+		ToolCalls: []omp.ToolCall{
+			{ID: "call_1", Name: "search", Arguments: `{"q":"go"}`},
+		},
+	}
+	data, err := json.Marshal(original)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var decoded omp.Message
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if len(decoded.ToolCalls) != 1 {
+		t.Fatalf("expected 1 tool call, got %d", len(decoded.ToolCalls))
+	}
+	if decoded.ToolCalls[0].Name != "search" {
+		t.Errorf("name = %q, want %q", decoded.ToolCalls[0].Name, "search")
+	}
+}
+
+func TestRequestToolsSerialization(t *testing.T) {
+	req := omp.Request{
+		Model: "test",
+		Messages: []omp.Message{
+			{Role: omp.RoleUser, Content: "What is the weather?"},
+		},
+		Tools: []omp.Tool{
+			{
+				Name:        "get_weather",
+				Description: "Get the current weather",
+				Parameters: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"city": map[string]any{"type": "string"},
+					},
+					"required": []any{"city"},
+				},
+			},
+		},
+		ToolChoice: &omp.ToolChoice{Mode: omp.ToolChoiceAuto},
+	}
+	data, err := json.Marshal(req)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var decoded omp.Request
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if len(decoded.Tools) != 1 {
+		t.Fatalf("expected 1 tool, got %d", len(decoded.Tools))
+	}
+	if decoded.Tools[0].Name != "get_weather" {
+		t.Errorf("name = %q, want %q", decoded.Tools[0].Name, "get_weather")
+	}
+	if decoded.ToolChoice.Mode != omp.ToolChoiceAuto {
+		t.Errorf("tool_choice.mode = %q, want %q", decoded.ToolChoice.Mode, omp.ToolChoiceAuto)
+	}
+}
+
 func TestProviderInterface(t *testing.T) {
 	var p omp.Provider = &stubProvider{
 		resp: &omp.Response{

@@ -3,6 +3,7 @@ package anthropic
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
@@ -95,6 +96,29 @@ func buildContentBlocks(parts []omp.ContentPart) []anthropic.ContentBlockParamUn
 	return blocks
 }
 
+// buildTools converts omp.Tool values to Anthropic tool params.
+func buildTools(tools []omp.Tool) []anthropic.ToolUnionParam {
+	out := make([]anthropic.ToolUnionParam, 0, len(tools))
+	for _, t := range tools {
+		schema := anthropic.ToolInputSchemaParam{
+			Properties: t.Parameters["properties"],
+		}
+		if req, ok := t.Parameters["required"].([]any); ok {
+			for _, r := range req {
+				if s, ok := r.(string); ok {
+					schema.Required = append(schema.Required, s)
+				}
+			}
+		}
+		tp := anthropic.ToolUnionParamOfTool(schema, t.Name)
+		if tp.OfTool != nil && t.Description != "" {
+			tp.OfTool.Description = anthropic.String(t.Description)
+		}
+		out = append(out, tp)
+	}
+	return out
+}
+
 // buildParams maps an omp.Request to anthropic.MessageNewParams.
 func buildParams(req omp.Request) anthropic.MessageNewParams {
 	maxTokens := int64(req.MaxTokens)
@@ -115,7 +139,24 @@ func buildParams(req omp.Request) anthropic.MessageNewParams {
 				messages = append(messages, anthropic.NewUserMessage(anthropic.NewTextBlock(m.Content)))
 			}
 		case omp.RoleAssistant:
-			messages = append(messages, anthropic.NewAssistantMessage(anthropic.NewTextBlock(m.Content)))
+			if len(m.ToolCalls) > 0 {
+				var blocks []anthropic.ContentBlockParamUnion
+				if m.Content != "" {
+					blocks = append(blocks, anthropic.NewTextBlock(m.Content))
+				}
+				for _, tc := range m.ToolCalls {
+					var input any
+					_ = json.Unmarshal([]byte(tc.Arguments), &input)
+					blocks = append(blocks, anthropic.NewToolUseBlock(tc.ID, input, tc.Name))
+				}
+				messages = append(messages, anthropic.NewAssistantMessage(blocks...))
+			} else {
+				messages = append(messages, anthropic.NewAssistantMessage(anthropic.NewTextBlock(m.Content)))
+			}
+		case omp.RoleTool:
+			messages = append(messages, anthropic.NewUserMessage(
+				anthropic.NewToolResultBlock(m.ToolCallID, m.Content, false),
+			))
 		}
 	}
 
@@ -136,24 +177,44 @@ func buildParams(req omp.Request) anthropic.MessageNewParams {
 	if len(req.Stop) > 0 {
 		params.StopSequences = req.Stop
 	}
+	if len(req.Tools) > 0 {
+		params.Tools = buildTools(req.Tools)
+	}
 	return params
 }
 
 // mapResponse converts an anthropic.Message to an omp.Response.
 func mapResponse(msg *anthropic.Message) *omp.Response {
 	var content strings.Builder
+	var toolCalls []omp.ToolCall
 	for _, block := range msg.Content {
-		if block.Type == "text" {
+		switch block.Type {
+		case "text":
 			content.WriteString(block.Text)
+		case "tool_use":
+			tu := block.AsToolUse()
+			args, _ := json.Marshal(tu.Input)
+			toolCalls = append(toolCalls, omp.ToolCall{
+				ID:        tu.ID,
+				Name:      tu.Name,
+				Arguments: string(args),
+			})
 		}
 	}
+
+	finishReason := string(msg.StopReason)
+	if finishReason == "tool_use" {
+		finishReason = "tool_calls"
+	}
+
 	return &omp.Response{
 		ID:    msg.ID,
 		Model: string(msg.Model),
 		Choices: []omp.Choice{
 			{
 				Message:      omp.Message{Role: omp.RoleAssistant, Content: content.String()},
-				FinishReason: string(msg.StopReason),
+				FinishReason: finishReason,
+				ToolCalls:    toolCalls,
 			},
 		},
 		Usage: omp.Usage{

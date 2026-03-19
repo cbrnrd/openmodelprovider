@@ -6,6 +6,7 @@ A lightweight API gateway service that provides a unified interface for interact
 
 - **Unified API** — Single request/response format across all providers
 - **Named apps** — Define app names (e.g. `fast`, `smart`) that map to a provider + model, then call `/v1/apps/fast/complete` — callers never need to know the underlying provider
+- **Tool calling** — Define function tools in requests; the model can invoke them and you return results — works across all providers with a unified format
 - **Multimodal support** — Send images (URL or base64) alongside text in messages for vision models
 - **Streaming support** — Server-Sent Events (SSE) streaming for all supported providers
 - **Provider selection at request time** — Choose your provider per-request via URL slug or `X-Model-Provider` header
@@ -238,6 +239,93 @@ curl -X POST http://localhost:8080/v1/complete \
 ```
 
 Messages can use either a plain string for `content` (text-only) or an array of content parts (multimodal). The `image_url` part accepts both regular URLs and base64 data URIs (`data:<mediatype>;base64,<data>`). An optional `detail` field (`"auto"`, `"low"`, `"high"`) controls image resolution for providers that support it.
+
+#### Tool Calling (Function Calling)
+
+Define tools the model can invoke. When the model decides to call a tool, the response contains `tool_calls` instead of text content. You execute the tool locally and send the result back as a `tool`-role message.
+
+**Step 1 — Send tools with the request:**
+
+```bash
+curl -X POST http://localhost:8080/v1/complete \
+  -H "Content-Type: application/json" \
+  -H "X-Model-Provider: openai" \
+  -d '{
+    "model": "gpt-4o",
+    "messages": [{"role": "user", "content": "What is the weather in NYC?"}],
+    "tools": [
+      {
+        "name": "get_weather",
+        "description": "Get the current weather for a city",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "city": {"type": "string", "description": "City name"}
+          },
+          "required": ["city"]
+        }
+      }
+    ],
+    "tool_choice": {"mode": "auto"}
+  }'
+```
+
+**Response — model requests a tool call:**
+
+```json
+{
+  "id": "resp-1",
+  "model": "gpt-4o",
+  "choices": [{
+    "message": {"role": "assistant", "content": ""},
+    "finish_reason": "tool_calls",
+    "tool_calls": [{
+      "id": "call_abc123",
+      "name": "get_weather",
+      "arguments": "{\"city\":\"NYC\"}"
+    }]
+  }]
+}
+```
+
+**Step 2 — Send the tool result back:**
+
+```bash
+curl -X POST http://localhost:8080/v1/complete \
+  -H "Content-Type: application/json" \
+  -H "X-Model-Provider: openai" \
+  -d '{
+    "model": "gpt-4o",
+    "messages": [
+      {"role": "user", "content": "What is the weather in NYC?"},
+      {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [{"id": "call_abc123", "name": "get_weather", "arguments": "{\"city\":\"NYC\"}"}]
+      },
+      {
+        "role": "tool",
+        "tool_call_id": "call_abc123",
+        "content": "{\"temperature\": 72, \"condition\": \"sunny\"}"
+      }
+    ]
+  }'
+```
+
+**Response — model uses the tool result:**
+
+```json
+{
+  "id": "resp-2",
+  "model": "gpt-4o",
+  "choices": [{
+    "message": {"role": "assistant", "content": "It's currently 72°F and sunny in NYC."},
+    "finish_reason": "stop"
+  }]
+}
+```
+
+The tool format is the same across all providers — openmodelprovider maps it to each SDK's native tool calling API. `tool_choice` supports `"auto"` (model decides), `"none"` (no tools), `"required"` (must call a tool), or a specific function name via `{"mode": "required", "function": "get_weather"}`.
 
 ### `POST /v1/stream`
 

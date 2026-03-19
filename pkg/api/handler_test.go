@@ -1073,3 +1073,109 @@ func TestMetricsRecordedOnRequest(t *testing.T) {
 		t.Error("expected omp_provider_tokens_total in metrics output")
 	}
 }
+
+// --- Tool calling tests ---
+
+func TestHandleCompleteWithToolCalls(t *testing.T) {
+	srv := newTestServer()
+	srv.RegisterProvider("test", &stubProvider{
+		resp: &omp.Response{
+			ID:    "resp-tc",
+			Model: "test-model",
+			Choices: []omp.Choice{
+				{
+					Message:      omp.Message{Role: omp.RoleAssistant, Content: ""},
+					FinishReason: "tool_calls",
+					ToolCalls: []omp.ToolCall{
+						{ID: "call_1", Name: "get_weather", Arguments: `{"city":"NYC"}`},
+					},
+				},
+			},
+		},
+	})
+
+	body := `{
+		"model": "test-model",
+		"messages": [{"role": "user", "content": "What is the weather in NYC?"}],
+		"tools": [{"name": "get_weather", "description": "Get weather", "parameters": {"type": "object", "properties": {"city": {"type": "string"}}}}],
+		"tool_choice": {"mode": "auto"}
+	}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/complete", bytes.NewBufferString(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(api.HeaderProvider, "test")
+
+	w := httptest.NewRecorder()
+	srv.ServeHTTP(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+
+	var resp omp.Response
+	if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if resp.ID != "resp-tc" {
+		t.Errorf("expected ID %q, got %q", "resp-tc", resp.ID)
+	}
+	if len(resp.Choices) != 1 {
+		t.Fatalf("expected 1 choice, got %d", len(resp.Choices))
+	}
+	if resp.Choices[0].FinishReason != "tool_calls" {
+		t.Errorf("expected finish_reason %q, got %q", "tool_calls", resp.Choices[0].FinishReason)
+	}
+	if len(resp.Choices[0].ToolCalls) != 1 {
+		t.Fatalf("expected 1 tool call, got %d", len(resp.Choices[0].ToolCalls))
+	}
+	tc := resp.Choices[0].ToolCalls[0]
+	if tc.Name != "get_weather" {
+		t.Errorf("expected tool name %q, got %q", "get_weather", tc.Name)
+	}
+	if tc.ID != "call_1" {
+		t.Errorf("expected tool call ID %q, got %q", "call_1", tc.ID)
+	}
+}
+
+func TestHandleCompleteToolResultRoundTrip(t *testing.T) {
+	srv := newTestServer()
+	srv.RegisterProvider("test", &stubProvider{
+		resp: &omp.Response{
+			ID:    "resp-final",
+			Model: "test-model",
+			Choices: []omp.Choice{
+				{
+					Message:      omp.Message{Role: omp.RoleAssistant, Content: "It is 72°F in NYC"},
+					FinishReason: "stop",
+				},
+			},
+		},
+	})
+
+	// Send a conversation with tool call + tool result in messages.
+	body := `{
+		"model": "test-model",
+		"messages": [
+			{"role": "user", "content": "What is the weather in NYC?"},
+			{"role": "assistant", "content": "", "tool_calls": [{"id": "call_1", "name": "get_weather", "arguments": "{\"city\":\"NYC\"}"}]},
+			{"role": "tool", "tool_call_id": "call_1", "content": "{\"temp\":72}"}
+		]
+	}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/complete", bytes.NewBufferString(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(api.HeaderProvider, "test")
+
+	w := httptest.NewRecorder()
+	srv.ServeHTTP(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+
+	var resp omp.Response
+	if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if resp.Choices[0].Message.Content != "It is 72°F in NYC" {
+		t.Errorf("expected final content, got %q", resp.Choices[0].Message.Content)
+	}
+}

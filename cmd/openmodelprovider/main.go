@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"net/http"
@@ -148,9 +149,23 @@ func main() {
 		addr = ":8080"
 	}
 
-	// Start server with or without TLS.
+	shutdownTimeout := 15 * time.Second
+	if v := os.Getenv("SHUTDOWN_TIMEOUT"); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil {
+			logger.Fatal("invalid SHUTDOWN_TIMEOUT", zap.String("value", v), zap.Error(err))
+		}
+		shutdownTimeout = d
+	}
+
+	server := &http.Server{
+		Addr:    addr,
+		Handler: srv,
+	}
+
+	// Configure TLS if specified.
 	if cfg != nil && cfg.TLS != nil && cfg.TLS.CertFile != "" {
-		tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12}
+		server.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12}
 
 		// If a client CA is configured, enable mTLS at the TLS level.
 		if cfg.Auth != nil && cfg.Auth.MTLS != nil && cfg.Auth.MTLS.CAFile != "" {
@@ -162,24 +177,39 @@ func main() {
 			if !pool.AppendCertsFromPEM(caCert) {
 				logger.Fatal("failed to parse client CA certificate")
 			}
-			tlsCfg.ClientCAs = pool
-			tlsCfg.ClientAuth = tls.VerifyClientCertIfGiven
+			server.TLSConfig.ClientCAs = pool
+			server.TLSConfig.ClientAuth = tls.VerifyClientCertIfGiven
 			logger.Info("mTLS client verification enabled")
 		}
+	}
 
-		server := &http.Server{
-			Addr:      addr,
-			Handler:   srv,
-			TLSConfig: tlsCfg,
+	// Start server in a goroutine.
+	go func() {
+		if server.TLSConfig != nil {
+			logger.Info("starting TLS server", zap.String("addr", addr))
+			if err := server.ListenAndServeTLS(cfg.TLS.CertFile, cfg.TLS.KeyFile); err != nil && err != http.ErrServerClosed {
+				logger.Fatal("server failed", zap.Error(err))
+			}
+		} else {
+			logger.Info("starting server", zap.String("addr", addr))
+			if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+				logger.Fatal("server failed", zap.Error(err))
+			}
 		}
-		logger.Info("starting TLS server", zap.String("addr", addr))
-		if err := server.ListenAndServeTLS(cfg.TLS.CertFile, cfg.TLS.KeyFile); err != nil {
-			logger.Fatal("server failed", zap.Error(err))
-		}
+	}()
+
+	// Wait for SIGINT or SIGTERM, then gracefully shut down.
+	quit := make(chan os.Signal, 1)
+	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
+	sig := <-quit
+	logger.Info("shutting down server", zap.String("signal", sig.String()))
+
+	ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+	defer cancel()
+
+	if err := server.Shutdown(ctx); err != nil {
+		logger.Error("server shutdown error", zap.Error(err))
 	} else {
-		logger.Info("starting server", zap.String("addr", addr))
-		if err := http.ListenAndServe(addr, srv); err != nil {
-			logger.Fatal("server failed", zap.Error(err))
-		}
+		logger.Info("server stopped gracefully")
 	}
 }

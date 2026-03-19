@@ -1076,6 +1076,122 @@ func TestMetricsRecordedOnRequest(t *testing.T) {
 
 // --- Tool calling tests ---
 
+// --- Request validation tests ---
+
+func TestHandleCompleteValidationEmptyMessages(t *testing.T) {
+	srv := newTestServer()
+	srv.RegisterProvider("test", &stubProvider{})
+
+	body := `{"model":"m","messages":[]}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/complete", bytes.NewBufferString(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(api.HeaderProvider, "test")
+
+	w := httptest.NewRecorder()
+	srv.ServeHTTP(w, req)
+
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d: %s", w.Code, w.Body.String())
+	}
+}
+
+func TestHandleCompleteValidationInvalidRole(t *testing.T) {
+	srv := newTestServer()
+	srv.RegisterProvider("test", &stubProvider{})
+
+	body := `{"model":"m","messages":[{"role":"invalid","content":"x"}]}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/complete", bytes.NewBufferString(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(api.HeaderProvider, "test")
+
+	w := httptest.NewRecorder()
+	srv.ServeHTTP(w, req)
+
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d: %s", w.Code, w.Body.String())
+	}
+}
+
+func TestHandleCompleteValidationBadTemperature(t *testing.T) {
+	srv := newTestServer()
+	srv.RegisterProvider("test", &stubProvider{})
+
+	body := `{"model":"m","messages":[{"role":"user","content":"hi"}],"temperature":5.0}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/complete", bytes.NewBufferString(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(api.HeaderProvider, "test")
+
+	w := httptest.NewRecorder()
+	srv.ServeHTTP(w, req)
+
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d: %s", w.Code, w.Body.String())
+	}
+}
+
+func TestAppCompleteValidationRejectsInvalid(t *testing.T) {
+	srv := newTestServer()
+	srv.RegisterProvider("test", &stubProvider{
+		resp: &omp.Response{ID: "ok", Choices: []omp.Choice{{Message: omp.Message{Role: omp.RoleAssistant, Content: "hi"}}}},
+	})
+	if err := srv.RegisterApp("myapp", config.App{Provider: "test", Model: "m"}); err != nil {
+		t.Fatal(err)
+	}
+
+	body := `{"messages":[]}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/apps/myapp/complete", bytes.NewBufferString(body))
+	req.Header.Set("Content-Type", "application/json")
+
+	w := httptest.NewRecorder()
+	srv.ServeHTTP(w, req)
+
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d: %s", w.Code, w.Body.String())
+	}
+}
+
+func TestStreamValidationRejectsInvalid(t *testing.T) {
+	srv := newTestServer()
+	srv.RegisterProvider("test", &stubStreamProvider{
+		events: []omp.StreamEvent{{Type: omp.EventCompleted, Response: &omp.Response{ID: "x"}}},
+	})
+
+	body := `{"model":"m","messages":[]}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/stream", bytes.NewBufferString(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(api.HeaderProvider, "test")
+
+	w := httptest.NewRecorder()
+	srv.ServeHTTP(w, req)
+
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d: %s", w.Code, w.Body.String())
+	}
+}
+
+func TestAppStreamValidationRejectsInvalid(t *testing.T) {
+	srv := newTestServer()
+	srv.RegisterProvider("test", &stubStreamProvider{
+		events: []omp.StreamEvent{{Type: omp.EventCompleted, Response: &omp.Response{ID: "x"}}},
+	})
+	if err := srv.RegisterApp("myapp", config.App{Provider: "test", Model: "m"}); err != nil {
+		t.Fatal(err)
+	}
+
+	body := `{"messages":[]}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/apps/myapp/stream", bytes.NewBufferString(body))
+	req.Header.Set("Content-Type", "application/json")
+
+	w := httptest.NewRecorder()
+	srv.ServeHTTP(w, req)
+
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d: %s", w.Code, w.Body.String())
+	}
+}
+
+// --- Tool calling tests ---
+
 func TestHandleCompleteWithToolCalls(t *testing.T) {
 	srv := newTestServer()
 	srv.RegisterProvider("test", &stubProvider{

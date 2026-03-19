@@ -274,6 +274,10 @@ func (s *Server) handleComplete(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid request body: "+err.Error())
 		return
 	}
+	if err := req.Validate(); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request: "+err.Error())
+		return
+	}
 
 	ctx := r.Context()
 	if s.defaultTimeout > 0 {
@@ -328,6 +332,10 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	var req omp.Request
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body: "+err.Error())
+		return
+	}
+	if err := req.Validate(); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request: "+err.Error())
 		return
 	}
 
@@ -441,6 +449,10 @@ func (s *Server) handleAppComplete(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid request body: "+err.Error())
 		return
 	}
+	if err := req.Validate(); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request: "+err.Error())
+		return
+	}
 
 	ctx := r.Context()
 	if a.timeout > 0 {
@@ -504,6 +516,10 @@ func (s *Server) handleAppStream(w http.ResponseWriter, r *http.Request) {
 	var req omp.Request
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body: "+err.Error())
+		return
+	}
+	if err := req.Validate(); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request: "+err.Error())
 		return
 	}
 

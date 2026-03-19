@@ -1,0 +1,587 @@
+openapi: 3.1.0
+info:
+  title: openmodelprovider
+  description: Unified LLM API Gateway
+  version: 1.0.0
+
+servers:
+  - url: http://localhost:8080
+
+security:
+  - BearerAuth: []
+
+paths:
+  /v1/complete:
+    post:
+      summary: Send completion request
+      operationId: complete
+      parameters:
+        - $ref: "#/components/parameters/XModelProvider"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Request"
+      responses:
+        "200":
+          description: Completion response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Response"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "502":
+          $ref: "#/components/responses/BadGateway"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+
+  /v1/stream:
+    post:
+      summary: Stream completion via SSE
+      operationId: stream
+      parameters:
+        - $ref: "#/components/parameters/XModelProvider"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Request"
+      responses:
+        "200":
+          description: Server-sent event stream
+          content:
+            text/event-stream:
+              schema:
+                $ref: "#/components/schemas/StreamEvent"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "502":
+          $ref: "#/components/responses/BadGateway"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+
+  /v1/apps/{app}/complete:
+    post:
+      summary: App-based completion
+      operationId: appComplete
+      parameters:
+        - $ref: "#/components/parameters/AppSlug"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Request"
+      responses:
+        "200":
+          description: Completion response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Response"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "502":
+          $ref: "#/components/responses/BadGateway"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+
+  /v1/apps/{app}/stream:
+    post:
+      summary: App-based streaming
+      operationId: appStream
+      parameters:
+        - $ref: "#/components/parameters/AppSlug"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Request"
+      responses:
+        "200":
+          description: Server-sent event stream
+          content:
+            text/event-stream:
+              schema:
+                $ref: "#/components/schemas/StreamEvent"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "502":
+          $ref: "#/components/responses/BadGateway"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+
+  /v1/apps:
+    get:
+      summary: List registered apps
+      operationId: listApps
+      responses:
+        "200":
+          description: Map of registered apps
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  apps:
+                    type: object
+                    additionalProperties:
+                      $ref: "#/components/schemas/AppInfo"
+                    example:
+                      summarizer:
+                        provider: openai
+                        model: gpt-4o
+                      translator:
+                        provider: anthropic
+                        model: claude-sonnet-4-20250514
+
+  /v1/providers:
+    get:
+      summary: List registered providers
+      operationId: listProviders
+      responses:
+        "200":
+          description: List of registered provider names
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  providers:
+                    type: array
+                    items:
+                      type: string
+                    example:
+                      - openai
+                      - anthropic
+
+  /healthz:
+    get:
+      summary: Liveness probe
+      operationId: healthz
+      security: []
+      responses:
+        "200":
+          description: Service is alive
+
+  /readyz:
+    get:
+      summary: Readiness probe
+      operationId: readyz
+      security: []
+      responses:
+        "200":
+          description: Service is ready
+        "503":
+          description: Service is not ready
+
+  /metrics:
+    get:
+      summary: Prometheus metrics
+      operationId: metrics
+      security: []
+      responses:
+        "200":
+          description: Prometheus metrics
+          content:
+            text/plain:
+              schema:
+                type: string
+
+  /v1/admin/reload:
+    post:
+      summary: Hot reload configuration
+      operationId: adminReload
+      responses:
+        "200":
+          description: Configuration reloaded
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: reloaded
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      description: Optional Bearer token authentication
+
+  parameters:
+    XModelProvider:
+      name: X-Model-Provider
+      in: header
+      required: true
+      description: The upstream model provider to route the request to
+      schema:
+        type: string
+        example: openai
+
+    AppSlug:
+      name: app
+      in: path
+      required: true
+      description: App slug identifier
+      schema:
+        type: string
+        example: summarizer
+
+  responses:
+    BadRequest:
+      description: Invalid request
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Unauthorized:
+      description: Missing or invalid authentication
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Forbidden:
+      description: Insufficient permissions
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    NotFound:
+      description: Resource not found
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    TooManyRequests:
+      description: Rate limit exceeded
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    BadGateway:
+      description: Upstream provider error
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    ServiceUnavailable:
+      description: Service unavailable
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+
+  schemas:
+    Request:
+      type: object
+      required:
+        - model
+        - messages
+      properties:
+        model:
+          type: string
+          description: Model identifier to use for completion
+          example: gpt-4o
+        messages:
+          type: array
+          items:
+            $ref: "#/components/schemas/Message"
+        max_tokens:
+          type: integer
+          description: Maximum number of tokens to generate
+          example: 1024
+        temperature:
+          type: number
+          format: double
+          description: Sampling temperature (0.0–2.0)
+          example: 0.7
+        top_p:
+          type: number
+          format: double
+          description: Nucleus sampling parameter
+          example: 0.9
+        stop:
+          type: array
+          items:
+            type: string
+          description: Stop sequences
+        tools:
+          type: array
+          items:
+            $ref: "#/components/schemas/Tool"
+          description: Tools available for the model to call
+        tool_choice:
+          $ref: "#/components/schemas/ToolChoice"
+
+    Message:
+      type: object
+      required:
+        - role
+      properties:
+        role:
+          $ref: "#/components/schemas/Role"
+        content:
+          description: Message content — plain text or an array of content parts for multimodal input
+          oneOf:
+            - type: string
+              description: Plain text content
+              example: Hello, how are you?
+            - type: array
+              description: Multimodal content parts
+              items:
+                $ref: "#/components/schemas/ContentPart"
+        tool_call_id:
+          type: string
+          description: ID of the tool call this message is a response to
+        tool_calls:
+          type: array
+          items:
+            $ref: "#/components/schemas/ToolCall"
+          description: Tool calls requested by the assistant
+
+    Role:
+      type: string
+      enum:
+        - system
+        - user
+        - assistant
+        - tool
+
+    ContentPart:
+      type: object
+      required:
+        - type
+      properties:
+        type:
+          $ref: "#/components/schemas/ContentPartType"
+        text:
+          type: string
+          description: Text content (when type is "text")
+        image_url:
+          $ref: "#/components/schemas/ImageURL"
+
+    ContentPartType:
+      type: string
+      enum:
+        - text
+        - image_url
+
+    ImageURL:
+      type: object
+      required:
+        - url
+      properties:
+        url:
+          type: string
+          description: URL of the image
+          example: https://example.com/image.png
+        detail:
+          type: string
+          enum:
+            - auto
+            - low
+            - high
+          description: Image detail level
+          default: auto
+
+    Tool:
+      type: object
+      required:
+        - name
+      properties:
+        name:
+          type: string
+          description: Tool name
+          example: get_weather
+        description:
+          type: string
+          description: Human-readable description of what the tool does
+          example: Get current weather for a location
+        parameters:
+          type: object
+          additionalProperties: true
+          description: JSON Schema describing the tool's parameters
+        strict:
+          type: boolean
+          description: Whether to enforce strict parameter validation
+          default: false
+
+    ToolCall:
+      type: object
+      required:
+        - id
+        - name
+        - arguments
+      properties:
+        id:
+          type: string
+          description: Unique identifier for this tool call
+          example: call_abc123
+        name:
+          type: string
+          description: Name of the tool to call
+          example: get_weather
+        arguments:
+          type: string
+          description: JSON-encoded arguments for the tool call
+          example: '{"location":"San Francisco"}'
+
+    ToolChoice:
+      type: object
+      required:
+        - mode
+      properties:
+        mode:
+          $ref: "#/components/schemas/ToolChoiceMode"
+        function:
+          type: string
+          description: Specific function name (when mode is "required")
+
+    ToolChoiceMode:
+      type: string
+      enum:
+        - auto
+        - none
+        - required
+
+    Response:
+      type: object
+      required:
+        - id
+        - model
+        - choices
+        - usage
+      properties:
+        id:
+          type: string
+          description: Unique response identifier
+          example: resp_abc123
+        model:
+          type: string
+          description: Model used for the completion
+          example: gpt-4o
+        choices:
+          type: array
+          items:
+            $ref: "#/components/schemas/Choice"
+        usage:
+          $ref: "#/components/schemas/Usage"
+
+    Choice:
+      type: object
+      required:
+        - message
+        - finish_reason
+      properties:
+        message:
+          $ref: "#/components/schemas/Message"
+        finish_reason:
+          type: string
+          description: Reason the model stopped generating
+          example: stop
+        tool_calls:
+          type: array
+          items:
+            $ref: "#/components/schemas/ToolCall"
+
+    Usage:
+      type: object
+      required:
+        - prompt_tokens
+        - completion_tokens
+        - total_tokens
+      properties:
+        prompt_tokens:
+          type: integer
+          description: Number of tokens in the prompt
+          example: 25
+        completion_tokens:
+          type: integer
+          description: Number of tokens in the completion
+          example: 150
+        total_tokens:
+          type: integer
+          description: Total tokens used
+          example: 175
+
+    StreamEvent:
+      type: object
+      required:
+        - type
+      properties:
+        type:
+          $ref: "#/components/schemas/StreamEventType"
+        delta:
+          type: string
+          description: Text delta for incremental content
+        response:
+          $ref: "#/components/schemas/Response"
+        error:
+          type: string
+          description: Error message when type is "error"
+
+    StreamEventType:
+      type: string
+      enum:
+        - response.output_text.delta
+        - response.completed
+        - error
+
+    AppInfo:
+      type: object
+      properties:
+        provider:
+          type: string
+          example: openai
+        model:
+          type: string
+          example: gpt-4o
+
+    Error:
+      type: object
+      required:
+        - error
+      properties:
+        error:
+          type: string
+          description: Human-readable error message
+          example: invalid request body

@@ -46,6 +46,12 @@ func (s *stubStreamProvider) CompleteStream(_ context.Context, _ omp.Request) (<
 	return ch, nil
 }
 
+type panicProvider struct{}
+
+func (p *panicProvider) Complete(_ context.Context, _ omp.Request) (*omp.Response, error) {
+	panic("unexpected failure")
+}
+
 func newTestServer() *api.Server {
 	return api.New(zap.NewNop())
 }
@@ -1075,6 +1081,55 @@ func TestMetricsRecordedOnRequest(t *testing.T) {
 }
 
 // --- Tool calling tests ---
+
+// --- Panic recovery tests ---
+
+func TestPanicRecoveryReturns500(t *testing.T) {
+	srv := newTestServer()
+	srv.RegisterProvider("panic", &panicProvider{})
+
+	body := `{"model":"m","messages":[{"role":"user","content":"hi"}]}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/complete", bytes.NewBufferString(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(api.HeaderProvider, "panic")
+
+	w := httptest.NewRecorder()
+	srv.ServeHTTP(w, req)
+
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("expected 500 after panic, got %d: %s", w.Code, w.Body.String())
+	}
+}
+
+// --- Readiness probe tests ---
+
+func TestReadyzWithProviders(t *testing.T) {
+	srv := newTestServer()
+	srv.RegisterProvider("test", &stubProvider{})
+
+	req := httptest.NewRequest(http.MethodGet, "/readyz", nil)
+	w := httptest.NewRecorder()
+	srv.ServeHTTP(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	if body := w.Body.String(); body != "ok\n" {
+		t.Errorf("expected body %q, got %q", "ok\n", body)
+	}
+}
+
+func TestReadyzWithoutProviders(t *testing.T) {
+	srv := newTestServer()
+
+	req := httptest.NewRequest(http.MethodGet, "/readyz", nil)
+	w := httptest.NewRecorder()
+	srv.ServeHTTP(w, req)
+
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503, got %d: %s", w.Code, w.Body.String())
+	}
+}
 
 // --- Request validation tests ---
 

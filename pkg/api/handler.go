@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"runtime/debug"
 	"sort"
 	"strconv"
 	"sync"
@@ -62,7 +63,6 @@ type Server struct {
 // which is required by chi.
 func New(logger *zap.Logger, middlewares ...func(http.Handler) http.Handler) *Server {
 	r := chi.NewRouter()
-	r.Use(middleware.Recoverer)
 	r.Use(middleware.RequestID)
 	r.Use(middleware.RealIP)
 	r.Use(middleware.Heartbeat("/healthz"))
@@ -74,6 +74,7 @@ func New(logger *zap.Logger, middlewares ...func(http.Handler) http.Handler) *Se
 		logger:    logger,
 	}
 
+	r.Use(s.recoverer)
 	r.Use(s.requestLogger)
 	r.Use(s.metricsMiddleware)
 
@@ -93,6 +94,9 @@ func New(logger *zap.Logger, middlewares ...func(http.Handler) http.Handler) *Se
 
 	// Admin routes.
 	r.Post("/v1/admin/reload", s.handleReload)
+
+	// Readiness probe.
+	r.Get("/readyz", s.handleReadyz)
 
 	// Metrics endpoint.
 	r.Handle("/metrics", promhttp.Handler())
@@ -634,6 +638,48 @@ func (s *Server) handleReload(w http.ResponseWriter, r *http.Request) {
 
 	s.logger.Info("config reloaded via admin endpoint")
 	writeJSON(w, http.StatusOK, map[string]string{"status": "reloaded"})
+}
+
+// recoverer is a middleware that recovers from panics, logs the error and
+// stack trace with zap, and returns a 500 response.
+func (s *Server) recoverer(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() {
+			if rv := recover(); rv != nil {
+				if rv == http.ErrAbortHandler {
+					panic(rv)
+				}
+				s.logger.Error("panic recovered",
+					zap.Any("panic", rv),
+					zap.String("method", r.Method),
+					zap.String("path", r.URL.Path),
+					zap.String("request_id", middleware.GetReqID(r.Context())),
+					zap.String("stack", string(debug.Stack())),
+				)
+				if r.Header.Get("Connection") != "Upgrade" {
+					w.WriteHeader(http.StatusInternalServerError)
+				}
+			}
+		}()
+		next.ServeHTTP(w, r)
+	})
+}
+
+// handleReadyz reports whether the server is ready to handle requests.
+// It checks that at least one provider is registered.
+func (s *Server) handleReadyz(w http.ResponseWriter, _ *http.Request) {
+	s.mu.RLock()
+	n := len(s.providers)
+	s.mu.RUnlock()
+
+	if n == 0 {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte("not ready: no providers registered\n"))
+		return
+	}
+
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte("ok\n"))
 }
 
 // metricsMiddleware records HTTP request count and latency.
